@@ -86,12 +86,26 @@
             position: relative;
             overflow: hidden;
             user-select: none;
+            display: flex;
+            align-items: center;
+            justify-content: center;
         }
-        .cell:hover:not(.hit):not(.miss):not(.ship) {
+
+        /* --- Hover Effects --- */
+        /* Player board hover, ONLY during placement */
+        #playerBoard.placement-active .cell:not(.ship):hover {
             transform: translateY(-3px) scale(1.05);
             box-shadow: 0 10px 25px rgba(100, 255, 218, 0.6);
             filter: brightness(1.15) saturate(1.1);
         }
+        
+        /* Bot board hover, ONLY during game */
+        #botBoard.game-active .cell:not(.hit):not(.miss):not(.sunk):hover {
+            transform: translateY(-3px) scale(1.05);
+            box-shadow: 0 10px 25px rgba(100, 255, 218, 0.6);
+            filter: brightness(1.15) saturate(1.1);
+        }
+        
         .preview {
             background: 
                 linear-gradient(135deg, rgba(100, 255, 218, 0.7), rgba(34, 197, 94, 0.5)),
@@ -106,9 +120,8 @@
         }
         .ship {
             background: 
-                linear-gradient(145deg, #4b5563 0%, #1f2937 40%, #111827 100%),
-                linear-gradient(90deg, transparent 10%, #fbbf24 15%, #f59e0b 30%, #d97706 70%, #b45309 85%, transparent 90%),
-                radial-gradient(ellipse 50% 30% at center top, rgba(255, 255, 255, 0.5) 0%, transparent 60%);
+                radial-gradient(ellipse 50% 30% at 50% 20%, rgba(255, 255, 255, 0.35) 0%, transparent 70%),
+                linear-gradient(145deg, #525f70 0%, #374151 40%, #1f2937 100%);
             border: 2px solid #6b7280;
             box-shadow: 
                 0 6px 16px rgba(0, 0, 0, 0.7),
@@ -165,6 +178,27 @@
                 box-shadow: 0 0 0 0 rgba(96, 165, 250, 0); 
                 transform: scale(1.02); 
             }
+        }
+        .sunk {
+            background:
+                linear-gradient(135deg, #7f1d1d 0%, #5f0000 70%, #4c0000 100%);
+            border-color: #ef4444;
+            box-shadow:
+                0 0 15px rgba(127, 29, 29, 0.8),
+                inset 0 0 10px rgba(0, 0, 0, 0.5);
+            opacity: 0.8;
+            transform: scale(1.05);
+        }
+        .sunk::after {
+            content: '☠️';
+            font-size: calc(var(--cell-size) * 0.5);
+            color: #fca5a5;
+            text-shadow: 0 0 8px rgba(0, 0, 0, 0.7);
+            animation: fadeInSunk 0.5s ease-out;
+        }
+        @keyframes fadeInSunk {
+            from { opacity: 0; transform: scale(0.5); }
+            to { opacity: 1; transform: scale(1); }
         }
         .controls {
             display: flex;
@@ -346,18 +380,24 @@
         let gameStarted = false;
         let playerTurn = true;
         let difficulty = 'easy';
-        let botHits = [];
-        let lastHit = null;
+        
+        // Bot AI state
+        let botTargetHits = [];
+        let botMode = 'hunt'; // 'hunt' or 'target'
+        
         let previewCells = [];
 
         const playerCells = [];
         const botCells = [];
+        
+        const playerBoardEl = document.getElementById('playerBoard');
+        const botBoardEl = document.getElementById('botBoard');
 
         function initBoards() {
-            const playerBoardEl = document.getElementById('playerBoard');
-            const botBoardEl = document.getElementById('botBoard');
             playerBoardEl.innerHTML = '';
             botBoardEl.innerHTML = '';
+            playerCells.length = 0;
+            botCells.length = 0;
 
             for (let i = 0; i < BOARD_SIZE; i++) {
                 for (let j = 0; j < BOARD_SIZE; j++) {
@@ -368,6 +408,7 @@
                     playerCell.addEventListener('click', placeShip);
                     playerCell.addEventListener('mouseenter', previewShip);
                     playerCell.addEventListener('mouseleave', clearPreview);
+                    playerCell.style.cursor = 'default'; // Player board not clickable yet
                     playerCells.push(playerCell);
                     playerBoardEl.appendChild(playerCell);
 
@@ -376,6 +417,7 @@
                     botCell.dataset.row = i;
                     botCell.dataset.col = j;
                     botCell.addEventListener('click', playerAttack);
+                    botCell.style.cursor = 'pointer'; // Bot board is clickable
                     botCells.push(botCell);
                     botBoardEl.appendChild(botCell);
                 }
@@ -519,6 +561,9 @@
             isPlacingShips = false;
             gameStarted = true;
             playerTurn = true;
+            playerBoardEl.classList.remove('placement-active');
+            botBoardEl.classList.add('game-active');
+            playerCells.forEach(cell => cell.style.cursor = 'default');
             document.getElementById('shipInfo').classList.add('hidden');
             document.getElementById('status').textContent = "Your turn! Click on enemy board to attack.";
             placeShipsRandom(botBoard);
@@ -528,41 +573,48 @@
             if (!gameStarted || !playerTurn) return;
             const row = parseInt(e.target.dataset.row);
             const col = parseInt(e.target.dataset.col);
-            if (botBoard[row][col] < 0) return;
+            if (botBoard[row][col] < 0) return; // Already shot here
 
             const wasShip = botBoard[row][col] > 0;
             const length = wasShip ? botBoard[row][col] : 0;
             if (wasShip) {
                 e.target.classList.add('hit');
-                botBoard[row][col] = -length;
-                checkSunk(botBoard, length);
-                document.getElementById('status').textContent = "Hit! Your turn again!";
+                botBoard[row][col] = -length; // Mark as hit (negative length)
+                
+                const sunkCheck = checkSunk(botBoard, length, botCells);
+                if (sunkCheck.sunk) {
+                    document.getElementById('status').textContent = `Hit! You sunk their ${sunkCheck.name}! Your turn again!`;
+                } else {
+                    document.getElementById('status').textContent = "Hit! Your turn again!";
+                }
+
+                if (checkWin(botBoard)) {
+                    endGame('🏆 You Win! All enemy ships sunk!');
+                    return;
+                }
+                // Player gets another turn, so playerTurn remains true
+
             } else {
                 e.target.classList.add('miss');
-                botBoard[row][col] = -1;
+                botBoard[row][col] = -1; // Mark as miss
                 document.getElementById('status').textContent = "Miss! Bot's turn...";
                 playerTurn = false;
                 setTimeout(botAttack, 1200 + Math.random() * 800);
             }
-
-            if (checkWin(botBoard)) {
-                endGame('🏆 You Win! All enemy ships sunk!');
-                return;
-            }
-
-            if (!wasShip) {
-                playerTurn = false;
-            }
         }
 
         function botAttack() {
+            if (checkWin(playerBoard)) { // Check before bot moves
+                endGame('💥 Bot Wins! Your fleet is destroyed!');
+                return;
+            }
+
             let row, col;
             if (difficulty === 'easy') {
                 ({ row, col } = randomAttack());
-            } else if (difficulty === 'medium') {
-                ({ row, col } = mediumAttack());
             } else {
-                ({ row, col } = hardAttack());
+                // Medium and Hard use hunt/target logic
+                ({ row, col } = huntAndTargetAttack(difficulty));
             }
 
             const index = row * BOARD_SIZE + col;
@@ -570,25 +622,39 @@
 
             const wasShip = playerBoard[row][col] > 0;
             const length = wasShip ? playerBoard[row][col] : 0;
+            
             if (wasShip) {
                 cell.classList.add('hit');
                 playerBoard[row][col] = -length;
-                if (lastHit) botHits.push(lastHit);
-                botHits.push({ row, col });
-                lastHit = { row, col };
-                checkSunk(playerBoard, length);
+                botTargetHits.push({ row, col });
+                botMode = 'target'; // Enter target mode
+
+                const sunkCheck = checkSunk(playerBoard, length, playerCells);
+                let statusMsg = "Bot Hit! ";
+                
+                if (sunkCheck.sunk) {
+                    botTargetHits = []; // Reset hunt memory
+                    botMode = 'hunt'; // Go back to hunt mode
+                    statusMsg += `It sunk your ${sunkCheck.name}! `;
+                }
+
+                if (checkWin(playerBoard)) {
+                    endGame('💥 Bot Wins! Your fleet is destroyed!');
+                    return;
+                }
+                
+                // Bot gets another turn
+                document.getElementById('status').textContent = statusMsg + "Bot attacks again...";
+                setTimeout(botAttack, 1200 + Math.random() * 800);
+
             } else {
                 cell.classList.add('miss');
                 playerBoard[row][col] = -1;
+                
+                // Bot's turn ends, give to player
+                playerTurn = true;
+                document.getElementById('status').textContent = "Bot Missed! Your turn! Attack!";
             }
-
-            if (checkWin(playerBoard)) {
-                endGame('💥 Bot Wins! Your fleet is destroyed!');
-                return;
-            }
-
-            playerTurn = true;
-            document.getElementById('status').textContent = "Your turn! Attack!";
         }
 
         function randomAttack() {
@@ -596,65 +662,122 @@
             do {
                 row = Math.floor(Math.random() * BOARD_SIZE);
                 col = Math.floor(Math.random() * BOARD_SIZE);
-            } while (playerBoard[row][col] < 0);
+            } while (playerBoard[row][col] < 0); // Keep trying until an un-shot cell is found
             return { row, col };
         }
 
-        function mediumAttack() {
-            if (lastHit) {
-                const dirs = [[0,1],[1,0],[0,-1],[-1,0]];
-                for (let [dr, dc] of dirs) {
-                    const nr = lastHit.row + dr;
-                    const nc = lastHit.col + dc;
-                    if (nr >= 0 && nr < BOARD_SIZE && nc >= 0 && nc < BOARD_SIZE && playerBoard[nr][nc] >= 0) {
-                        return { row: nr, col: nc };
+        function huntAndTargetAttack(level) {
+            // --- TARGET MODE ---
+            // If we have hits on a ship, try to sink it
+            if (botMode === 'target' && botTargetHits.length > 0) {
+                const potentialTargets = [];
+                let axisKnown = botTargetHits.length > 1;
+                let dr = 0, dc = 0;
+
+                if (axisKnown) {
+                    // Get direction from first two hits
+                    dr = botTargetHits[1].row - botTargetHits[0].row;
+                    dc = botTargetHits[1].col - botTargetHits[0].col;
+                }
+
+                if (axisKnown) {
+                    // Attack along the known axis from both ends
+                    const firstHit = botTargetHits[0];
+                    const lastHit = botTargetHits[botTargetHits.length - 1];
+                    potentialTargets.push({ row: firstHit.row - dr, col: firstHit.col - dc });
+                    potentialTargets.push({ row: lastHit.row + dr, col: lastHit.col + dc });
+                } else {
+                    // Only one hit, check all 4 adjacent cells
+                    const { row, col } = botTargetHits[0];
+                    potentialTargets.push(
+                        { row: row + 1, col }, { row: row - 1, col },
+                        { row, col: col + 1 }, { row, col: col - 1 }
+                    );
+                }
+
+                // Filter for valid, un-shot cells
+                const validTargets = potentialTargets.filter(
+                    ({ row, col }) => row >= 0 && row < BOARD_SIZE && col >= 0 && col < BOARD_SIZE && playerBoard[row][col] >= 0
+                );
+                
+                if (validTargets.length > 0) {
+                    return validTargets[Math.floor(Math.random() * validTargets.length)];
+                }
+                // If validTargets is empty, something is wrong (e.g., ship against edge)
+                // Fall through to hunt mode to find a new target
+            }
+            
+            // --- HUNT MODE ---
+            // If no valid targets or in 'hunt' mode:
+            botMode = 'hunt'; // Ensure we are in hunt mode
+            
+            if (level === 'hard') {
+                return parityAttack(); // Smart "hunt" (checkerboard)
+            } else {
+                return randomAttack(); // Medium bot hunts randomly
+            }
+        }
+        
+        function parityAttack() { // "Hard" bot hunt mode
+            const available = [];
+            // Check "black" squares (or "white", depends on (0,0))
+            for (let r = 0; r < BOARD_SIZE; r++) {
+                for (let c = 0; c < BOARD_SIZE; c++) {
+                    if ((r + c) % 2 === 0 && playerBoard[r][c] >= 0) {
+                        available.push({ row: r, col: c });
                     }
                 }
             }
+            if (available.length > 0) {
+                return available[Math.floor(Math.random() * available.length)];
+            }
+            // If checkerboard is full, fallback to random
             return randomAttack();
         }
 
-        function hardAttack() {
-            const potential = [];
-            for (let hit of botHits) {
-                const dirs = [[0,1],[1,0],[0,-1],[-1,0]];
-                for (let [dr, dc] of dirs) {
-                    let r = hit.row + dr;
-                    let c = hit.col + dc;
-                    while (r >= 0 && r < BOARD_SIZE && c >= 0 && c < BOARD_SIZE) {
-                        if (playerBoard[r][c] >= 0) {
-                            potential.push({ row: r, col: c });
+        function checkSunk(board, length, cells) {
+            let hitCount = 0;
+            for (let r = 0; r < BOARD_SIZE; r++) {
+                for (let c = 0; c < BOARD_SIZE; c++) {
+                    if (board[r][c] === -length) { // Check for hit marks of this ship length
+                        hitCount++;
+                    }
+                }
+            }
+
+            if (hitCount === length) {
+                // It's sunk!
+                const shipName = SHIP_NAMES[SHIP_LENGTHS.indexOf(length)];
+                
+                // Update UI to show "sunk"
+                for (let r = 0; r < BOARD_SIZE; r++) {
+                    for (let c = 0; c < BOARD_SIZE; c++) {
+                        if (board[r][c] === -length) {
+                            const index = r * BOARD_SIZE + c;
+                            cells[index].classList.remove('hit');
+                            cells[index].classList.add('sunk');
                         }
-                        if (playerBoard[r][c] < 0 && playerBoard[r][c] !== -1) break;
-                        r += dr;
-                        c += dc;
                     }
                 }
+                return { sunk: true, name: shipName };
             }
-            if (potential.length > 0) {
-                return potential[Math.floor(Math.random() * potential.length)];
-            }
-            return randomAttack();
-        }
-
-        function checkSunk(board, length) {
-            // Simplified, no additional logic needed for now
+            return { sunk: false };
         }
 
         function checkWin(board) {
             for (let i = 0; i < BOARD_SIZE; i++) {
                 for (let j = 0; j < BOARD_SIZE; j++) {
-                    if (board[i][j] > 0) return false;
+                    if (board[i][j] > 0) return false; // Found an un-hit ship part
                 }
             }
-            return true;
+            return true; // No un-hit ship parts found
         }
 
         function revealBotBoard() {
             botCells.forEach((cell, index) => {
                 const row = Math.floor(index / BOARD_SIZE);
                 const col = index % BOARD_SIZE;
-                if (botBoard[row][col] > 0) {
+                if (botBoard[row][col] > 0) { // Un-hit ship parts
                     cell.classList.add('ship');
                 }
             });
@@ -663,13 +786,20 @@
         function endGame(message) {
             gameStarted = false;
             playerTurn = false;
+            botBoardEl.classList.remove('game-active');
             document.getElementById('status').textContent = message;
-            botCells.forEach(cell => cell.style.pointerEvents = 'none');
+            
+            botCells.forEach(cell => {
+                cell.style.pointerEvents = 'none';
+                cell.style.cursor = 'default';
+            });
+            playerCells.forEach(cell => cell.style.cursor = 'default');
+            
             revealBotBoard();
             document.getElementById('restartBtn').classList.remove('hidden');
         }
 
-        // Event Listeners
+        // --- Event Listeners ---
         document.getElementById('startBtn').addEventListener('click', () => {
             difficulty = document.getElementById('difficulty').value;
             playerBoard = Array.from({ length: BOARD_SIZE }, () => Array(BOARD_SIZE).fill(0));
@@ -679,9 +809,15 @@
             isHorizontal = true;
             gameStarted = false;
             playerTurn = true;
-            botHits = [];
-            lastHit = null;
+            botTargetHits = [];
+            botMode = 'hunt';
+            
             clearAllClasses();
+            playerCells.forEach(cell => cell.style.cursor = 'pointer');
+            botCells.forEach(cell => cell.style.cursor = 'pointer');
+            playerBoardEl.classList.add('placement-active');
+            botBoardEl.classList.remove('game-active');
+
             updatePlayerBoard();
             updateShipInfo();
             updateStatus();
@@ -711,16 +847,26 @@
             isPlacingShips = false;
             gameStarted = false;
             playerTurn = true;
-            botHits = [];
-            lastHit = null;
+            botTargetHits = [];
+            botMode = 'hunt';
+            
             clearAllClasses();
             updatePlayerBoard();
+            
+            playerBoardEl.classList.remove('placement-active');
+            botBoardEl.classList.remove('game-active');
+
             document.getElementById('shipInfo').classList.add('hidden');
             document.getElementById('restartBtn').classList.add('hidden');
             document.getElementById('startBtn').classList.remove('hidden');
             document.getElementById('difficulty').classList.remove('hidden');
             document.getElementById('status').textContent = 'Choose difficulty and start the game!';
-            botCells.forEach(cell => cell.style.pointerEvents = 'auto');
+            
+            botCells.forEach(cell => {
+                cell.style.pointerEvents = 'auto';
+                cell.style.cursor = 'pointer';
+            });
+            playerCells.forEach(cell => cell.style.cursor = 'default');
         });
 
         document.addEventListener('keydown', (e) => {
